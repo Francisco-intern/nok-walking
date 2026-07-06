@@ -197,13 +197,17 @@ class G1MotionPriorRewards(RewardsCfg):
         },
     )
 
-    # -- standing shaping (masked: active only for zero commands)
+    # -- standing shaping (masked: active only for zero commands). Waist is included so
+    #    the standing hunch is penalized (the 3000-iter run pinned waist_pitch at +0.51,
+    #    its limit — "standing depressed"); legs + waist held near the nominal pose.
     stand_still_joint_deviation = RewTerm(
         func=mdp.stand_still_joint_deviation_l1,
         weight=-0.5,
         params={
             "command_name": "base_velocity",
-            "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_hip_.*", ".*_knee_joint", ".*_ankle_.*"]),
+            "asset_cfg": SceneEntityCfg(
+                "robot", joint_names=[".*_hip_.*", ".*_knee_joint", ".*_ankle_.*", "waist_.*_joint"]
+            ),
             "lin_threshold": LIN_CMD_THRESHOLD,
             "yaw_threshold": YAW_CMD_THRESHOLD,
         },
@@ -241,8 +245,15 @@ class G1MotionPriorRewards(RewardsCfg):
     )
     joint_deviation_waist = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.1,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=["waist_.*_joint"])},
+        weight=-0.15,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=["waist_yaw_joint", "waist_roll_joint"])},
+    )
+    # waist_pitch gets its own stronger penalty: it was the posture offender (pinned at
+    # +0.51 standing, arched to -0.42 walking). Keeps the torso aligned with the pelvis.
+    joint_deviation_waist_pitch = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-0.6,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=["waist_pitch_joint"])},
     )
     joint_deviation_arms = RewTerm(
         func=mdp.joint_deviation_l1,

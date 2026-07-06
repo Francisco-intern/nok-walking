@@ -16,7 +16,10 @@ from isaaclab_rl.rsl_rl import (
     RslRlPpoActorCriticCfg,
     RslRlPpoActorCriticRecurrentCfg,
     RslRlPpoAlgorithmCfg,
+    RslRlSymmetryCfg,
 )
+
+from ..mdp.symmetry import compute_symmetric_states
 
 
 @configclass
@@ -55,6 +58,13 @@ class G1VelocityFlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         lam=0.95,
         desired_kl=0.01,
         max_grad_norm=1.0,
+        # Bilateral (sagittal) symmetry data augmentation — fixes the left/right limp by
+        # forcing left/right equivariance. Feedforward only; validated by
+        # tests/test_symmetry.py. Complementary to the later AMP style prior.
+        symmetry_cfg=RslRlSymmetryCfg(
+            use_data_augmentation=True,
+            data_augmentation_func=compute_symmetric_states,
+        ),
     )
 
 
@@ -79,3 +89,9 @@ class G1VelocityFlatRecurrentPPORunnerCfg(G1VelocityFlatPPORunnerCfg):
         rnn_hidden_dim=256,
         rnn_num_layers=1,
     )
+
+    def __post_init__(self):
+        # disable the symmetry augmentation inherited from the feedforward parent:
+        # rsl_rl's symmetry paths assume flat 2D batches and corrupt padded LSTM
+        # trajectories (keep symmetry.py maintained for a future rsl_rl patch).
+        self.algorithm.symmetry_cfg = None
