@@ -97,6 +97,8 @@ agent:
   # rewards_shaper_scale: 1.0
   time_limit_bootstrap: False
   # logging and checkpoint
+  logger: "wandb"
+  wandb_project: "G1Walking"
   experiment:
     directory: "humanoid_amp_run"
     experiment_name: ""

@@ -1,0 +1,81 @@
+"""RSL-RL PPO runner configurations for the G1 velocity task.
+
+Two variants are maintained:
+
+- ``G1VelocityFlatPPORunnerCfg`` — feedforward baseline (train and validate this first)
+- ``G1VelocityFlatRecurrentPPORunnerCfg`` — LSTM actor/critic experiment (Stage 2)
+
+Hyperparameters follow the upstream ``G1RoughPPORunnerCfg`` (proven on G1 velocity
+tracking) rather than the cartpole template values.
+"""
+
+from isaaclab.utils import configclass
+
+from isaaclab_rl.rsl_rl import (
+    RslRlOnPolicyRunnerCfg,
+    RslRlPpoActorCriticCfg,
+    RslRlPpoActorCriticRecurrentCfg,
+    RslRlPpoAlgorithmCfg,
+)
+
+
+@configclass
+class G1VelocityFlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
+    num_steps_per_env = 24
+    max_iterations = 3000
+    save_interval = 100
+    experiment_name = "g1_velocity_motion_prior_flat"
+    # asymmetric actor-critic: the critic additionally sees the privileged "critic" group
+    obs_groups = {"policy": ["policy"], "critic": ["policy", "critic"]}
+    
+    logger = "wandb"
+    wandb_project = "G1Walking"
+    
+    policy = RslRlPpoActorCriticCfg(
+        # 0.8 / entropy 0.005: guardrails after the 2026-07-03 run where the std grew
+        # 1.0 -> 1.74 (the root cause — net-negative per-step return — is fixed by the
+        # alive bonus, but there is no reason to start exploration violent).
+        init_noise_std=0.8,
+        actor_obs_normalization=False,
+        critic_obs_normalization=False,
+        actor_hidden_dims=[512, 256, 128],
+        critic_hidden_dims=[512, 256, 128],
+        activation="elu",
+    )
+    algorithm = RslRlPpoAlgorithmCfg(
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.2,
+        entropy_coef=0.005,
+        num_learning_epochs=5,
+        num_mini_batches=4,
+        learning_rate=1.0e-3,
+        schedule="adaptive",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.01,
+        max_grad_norm=1.0,
+    )
+
+
+@configclass
+class G1VelocityFlatRecurrentPPORunnerCfg(G1VelocityFlatPPORunnerCfg):
+    """Recurrent PPO experiment: LSTM(256) -> MLP 256 -> 128 for actor and critic.
+
+    Note: RSL-RL symmetry augmentation is NOT enabled here — the stock implementation
+    flattens padded trajectory batches and would corrupt recurrent training (see
+    docs/training_stages.md). Enable it only for the feedforward runner once validated.
+    """
+
+    experiment_name = "g1_velocity_motion_prior_flat_lstm"
+    policy = RslRlPpoActorCriticRecurrentCfg(
+        init_noise_std=1.0,
+        actor_obs_normalization=False,
+        critic_obs_normalization=False,
+        actor_hidden_dims=[256, 128],
+        critic_hidden_dims=[256, 128],
+        activation="elu",
+        rnn_type="lstm",
+        rnn_hidden_dim=256,
+        rnn_num_layers=1,
+    )
