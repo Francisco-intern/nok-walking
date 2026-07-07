@@ -34,6 +34,14 @@ parser.add_argument(
     help="Use the pre-trained checkpoint from Nucleus.",
 )
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
+parser.add_argument(
+    "--command",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("VX", "VY", "WZ"),
+    help="Force a fixed base-velocity command every step (e.g. --command 0 0 1.0 to watch turning).",
+)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -198,6 +206,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     dt = env.unwrapped.step_dt
 
+    # optional fixed command (e.g. watch pure turning with --command 0 0 1.0)
+    forced_command = None
+    if args_cli.command is not None:
+        forced_command = torch.tensor(args_cli.command, device=env.unwrapped.device, dtype=torch.float32)
+        cmd_term = env.unwrapped.command_manager.get_term("base_velocity")
+        is_standing = bool(forced_command.abs().max() < 1e-6)
+        print(f"[INFO] forcing base_velocity command = {args_cli.command}")
+
     # reset environment
     obs = env.get_observations()
     timestep = 0
@@ -206,10 +222,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         start_time = time.time()
         # run everything in inference mode
         with torch.inference_mode():
+            if forced_command is not None:
+                cmd_term.vel_command_b[:] = forced_command
+                cmd_term.is_standing_env[:] = is_standing
             # agent stepping
             actions = policy(obs)
             # env stepping
             obs, _, dones, _ = env.step(actions)
+            if forced_command is not None:
+                # re-assert after the step's internal command resample so the next
+                # observation carries the forced command
+                cmd_term.vel_command_b[:] = forced_command
             # reset recurrent states for episodes that have terminated
             if version.parse(installed_version) >= version.parse("4.0.0"):
                 policy.reset(dones)

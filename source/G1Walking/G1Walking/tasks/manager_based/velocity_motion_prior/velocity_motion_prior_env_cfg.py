@@ -160,17 +160,31 @@ class G1MotionPriorRewards(RewardsCfg):
     )
 
     # -- gait shaping (masked: active for any motion command, incl. yaw-only).
-    #    Touchdown-event air time: paid once per completed step; the previous
-    #    continuous single-stance version paid its maximum indefinitely for hanging
-    #    one leg without ever stepping.
-    feet_air_time = RewTerm(
-        func=mdp.feet_air_time_on_touchdown,
-        weight=4.0,
+    #    Anti-pronk trio: symmetry augmentation collapsed the gait to an in-phase hop
+    #    (single-support ~1%, flight 15-26%); these three specify alternating walking.
+    #
+    #    (a) single-support reward: pays for one-foot-stance mode time. A hop (both feet
+    #        in phase) is almost never in single support so it earns ~0; walking earns
+    #        the cap. Replaces the touchdown-event air-time term, whose 0.3 s threshold
+    #        was above a normal 0.12 s swing and so penalized every real step.
+    feet_single_support = RewTerm(
+        func=mdp.feet_air_time_positive_biped_cmd,
+        weight=1.5,
         params={
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET_REGEX),
             "threshold": 0.3,
-            "bonus_cap": 0.2,
+            "lin_threshold": LIN_CMD_THRESHOLD,
+            "yaw_threshold": YAW_CMD_THRESHOLD,
+        },
+    )
+    #    (b) flight penalty: directly punishes both-feet-airborne — walking never flies.
+    feet_flight = RewTerm(
+        func=mdp.feet_flight_penalty,
+        weight=-1.0,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET_REGEX),
             "lin_threshold": LIN_CMD_THRESHOLD,
             "yaw_threshold": YAW_CMD_THRESHOLD,
         },
@@ -183,9 +197,11 @@ class G1MotionPriorRewards(RewardsCfg):
             "asset_cfg": SceneEntityCfg("robot", body_names=FEET_REGEX),
         },
     )
+    #    (c) swing clearance: rewards lifting the swing foot to ~12 cm; only pays during
+    #        single-support swing, so it starts earning once (a)+(b) break the hop.
     feet_clearance = RewTerm(
         func=mdp.feet_clearance_exp,
-        weight=1.0,
+        weight=1.5,
         params={
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET_REGEX),
@@ -318,7 +334,10 @@ class G1CurriculumCfg:
         params={
             "command_name": "base_velocity",
             "lin_error_threshold": 0.25,
-            "yaw_error_threshold": 0.30,
+            # 0.35: the 3000-iter gate stalled at 0.307 (just over the old 0.30), so
+            # lateral/mixed never trained. 0.35 unblocks stage D/E while yaw keeps
+            # improving; forward heading-hold is already tight (~0.02).
+            "yaw_error_threshold": 0.35,
             "survival_threshold": 0.5,
             "min_dwell_steps": 150 * 24,
         },
@@ -388,8 +407,11 @@ class G1VelocityMotionPriorFlatEnvCfg(LocomotionVelocityRoughEnvCfg):
         self.rewards.dof_torques_l2.params["asset_cfg"] = SceneEntityCfg(
             "robot", joint_names=[".*_hip_.*", ".*_knee_joint", ".*_ankle_.*"]
         )
-        # base quadruped terms that do not apply to this biped setup
+        # base quadruped terms that do not apply to this biped setup (ANYmal body-name
+        # conventions: undesired_contacts uses .*THIGH, feet_air_time uses .*FOOT). Our
+        # gait shaping replaces feet_air_time with feet_single_support/feet_flight.
         self.rewards.undesired_contacts = None
+        self.rewards.feet_air_time = None
 
 
 @configclass

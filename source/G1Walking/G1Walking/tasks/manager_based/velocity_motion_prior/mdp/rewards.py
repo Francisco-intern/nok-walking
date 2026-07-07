@@ -89,6 +89,28 @@ def feet_air_time_positive_biped_cmd(
     return reward * (linear_active | yaw_active)
 
 
+def feet_flight_penalty(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg,
+    lin_threshold: float = 0.1,
+    yaw_threshold: float = 0.1,
+) -> torch.Tensor:
+    """Penalize a flight phase (both feet airborne) while a motion command is active.
+
+    The direct anti-pronk term: proper walking always keeps at least one foot on the
+    ground, whereas the in-phase hop that symmetry augmentation collapses to has a long
+    both-feet-airborne phase (the 3000-iter run showed 15-26% flight, ~1% single
+    support). Masked to motion commands so standing (feet planted) is unaffected; the
+    term is naturally left/right symmetric, so it is compatible with symmetry aug.
+    """
+    contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+    in_contact = contact_sensor.data.current_contact_time[:, sensor_cfg.body_ids] > 0.0
+    flight = (~in_contact.any(dim=1)).float()
+    linear_active, yaw_active, _ = _command_masks(env, command_name, lin_threshold, yaw_threshold)
+    return flight * (linear_active | yaw_active)
+
+
 def feet_clearance_exp(
     env: ManagerBasedRLEnv,
     command_name: str,
