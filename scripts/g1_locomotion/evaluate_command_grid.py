@@ -88,6 +88,7 @@ FEET_REGEX = ".*_ankle_roll_link"
 
 def main():
     env_cfg = parse_env_cfg(args_cli.task, device=args_cli.device, num_envs=args_cli.num_envs)
+    env_cfg.commands.base_velocity.debug_vis = False  # headless; commands are forced anyway
     agent_cfg = load_cfg_from_registry(args_cli.task, args_cli.agent)
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, RSL_RL_VERSION)

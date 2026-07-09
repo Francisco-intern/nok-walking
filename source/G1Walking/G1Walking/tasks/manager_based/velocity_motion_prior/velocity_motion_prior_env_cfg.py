@@ -8,7 +8,7 @@ G1 velocity task), but with the project-local 43-DoF G1 asset:
 - critic observations: actor terms + privileged extras (asymmetric actor-critic)
 - commands: structured category sampling (standing / fwd-back / yaw / lateral / mixed)
 - rewards: velocity tracking + masked standing shaping + regularization
-- curriculum: staged command-range growth (stages A-E)
+- curriculum: disabled for the feedforward full-send baseline
 """
 
 import math
@@ -52,10 +52,10 @@ class G1CommandsCfg:
         asset_name="robot",
         resampling_time_range=(1.5, 4.0),
         debug_vis=True,
-        category_probs=(0.20, 0.25, 0.20, 0.15, 0.20),
-        # full (stage E) ranges; the curriculum clamps these down to stage A at startup
+        category_probs=(0.15, 0.30, 0.20, 0.15, 0.20),
+        # full-send baseline: all command categories and ranges are active from step 0.
         ranges=mdp.StructuredVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.8, 1.2), lin_vel_y=(-0.5, 0.5), ang_vel_z=(-1.5, 1.5)
+            lin_vel_x=(-0.9, 1.2), lin_vel_y=(-0.5, 0.5), ang_vel_z=(-1.0, 1.0)
         ),
     )
 
@@ -153,9 +153,15 @@ class G1MotionPriorRewards(RewardsCfg):
         weight=1.5,
         params={"command_name": "base_velocity", "std": 0.5},
     )
+    #    yaw weight 2.0 > lin 1.5: on a yaw-only command, standing still banks the full
+    #    lin-tracking reward, so turning must out-pay ignoring wz. std was widened to
+    #    0.75 for one fine-tune to give the exp kernel gradient at err ~1.0 (a policy
+    #    that ignores yaw entirely) so turning was discoverable at all, then tightened
+    #    back to 0.5 once turning existed: at the resulting ~25% undershoot the wide
+    #    kernel already paid ~90% of max, leaving no gradient to close the gap.
     track_ang_vel_z_exp = RewTerm(
         func=mdp.track_ang_vel_z_world_exp,
-        weight=1.0,
+        weight=2.0,
         params={"command_name": "base_velocity", "std": 0.5},
     )
 
@@ -215,14 +221,20 @@ class G1MotionPriorRewards(RewardsCfg):
 
     # -- standing shaping (masked: active only for zero commands). Waist is included so
     #    the standing hunch is penalized (the 3000-iter run pinned waist_pitch at +0.51,
-    #    its limit — "standing depressed"); legs + waist held near the nominal pose.
+    #    its limit — "standing depressed"); arms too: with self-collisions off, nothing
+    #    but the weak global arm term stops the standing pose from drifting to
+    #    arms-behind-the-back. Legs + waist + arms held near the nominal pose.
     stand_still_joint_deviation = RewTerm(
         func=mdp.stand_still_joint_deviation_l1,
         weight=-0.5,
         params={
             "command_name": "base_velocity",
             "asset_cfg": SceneEntityCfg(
-                "robot", joint_names=[".*_hip_.*", ".*_knee_joint", ".*_ankle_.*", "waist_.*_joint"]
+                "robot",
+                joint_names=[
+                    ".*_hip_.*", ".*_knee_joint", ".*_ankle_.*", "waist_.*_joint",
+                    ".*_shoulder_.*", ".*_elbow_joint", ".*_wrist_.*_joint",
+                ],
             ),
             "lin_threshold": LIN_CMD_THRESHOLD,
             "yaw_threshold": YAW_CMD_THRESHOLD,
@@ -237,9 +249,11 @@ class G1MotionPriorRewards(RewardsCfg):
             "yaw_threshold": YAW_CMD_THRESHOLD,
         },
     )
+    #    the one term that directly opposes marching-in-place (base_motion can't see it:
+    #    the base stays put while the feet chatter), so it carries the anti-march load
     stand_still_feet_contact = RewTerm(
         func=mdp.stand_still_both_feet_contact,
-        weight=0.3,
+        weight=1.0,
         params={
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET_REGEX),
@@ -259,9 +273,12 @@ class G1MotionPriorRewards(RewardsCfg):
         weight=-0.1,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_hip_yaw_joint", ".*_hip_roll_joint"])},
     )
+    # -0.3: the side-to-side torso sway pivots at the waist, which the pelvis-based
+    # flat_orientation/ang_vel_xy terms cannot see (same bypass as the waist_pitch
+    # hunch) — this term is the one that sees it. -0.15 was too weak to stop the sway.
     joint_deviation_waist = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.15,
+        weight=-0.3,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=["waist_yaw_joint", "waist_roll_joint"])},
     )
     # waist_pitch gets its own stronger penalty: it was the posture offender (pinned at
@@ -273,7 +290,7 @@ class G1MotionPriorRewards(RewardsCfg):
     )
     joint_deviation_arms = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.1,
+        weight=-0.15,
         params={
             "asset_cfg": SceneEntityCfg(
                 "robot",
@@ -394,9 +411,16 @@ class G1VelocityMotionPriorFlatEnvCfg(LocomotionVelocityRoughEnvCfg):
             params={"action_joint_names": list(LOCOMOTION_JOINT_NAMES)},
         )
 
-        # -- rewards: flat-ground weights for the inherited base penalty terms
-        self.rewards.lin_vel_z_l2.weight = -0.2
-        self.rewards.ang_vel_xy_l2.weight = -0.05
+        # -- rewards: flat-ground weights for the inherited base penalty terms.
+        #    lin_vel_z / ang_vel_xy are the two gentle quality levers over the proven
+        #    walking config: lin_vel_z (-0.4) catches the whole-body vertical drop of the
+        #    "stomp" without touching the feet terms that drive stepping; ang_vel_xy
+        #    (-0.15) damps the side-to-side base roll (paired with joint_deviation_waist
+        #    -0.3 for the waist-pivot component the base terms can't see). Kept below the
+        #    -0.2 that (with -0.75 lin_vel_z, on a FRESH policy) helped collapse stepping
+        #    into a skate — safe here only because we warm-start a proven walker.
+        self.rewards.lin_vel_z_l2.weight = -0.4
+        self.rewards.ang_vel_xy_l2.weight = -0.15
         self.rewards.flat_orientation_l2.weight = -1.0
         self.rewards.action_rate_l2.weight = -0.005
         self.rewards.dof_acc_l2.weight = -1.25e-7
@@ -412,6 +436,9 @@ class G1VelocityMotionPriorFlatEnvCfg(LocomotionVelocityRoughEnvCfg):
         # gait shaping replaces feet_air_time with feet_single_support/feet_flight.
         self.rewards.undesired_contacts = None
         self.rewards.feet_air_time = None
+        # Full-send baseline: keep the performance-gated curriculum available in the file,
+        # but do not wire it into training.
+        self.curriculum.command_stages = None
 
 
 @configclass
@@ -421,7 +448,7 @@ class G1VelocityMotionPriorFlatEnvCfg_PLAY(G1VelocityMotionPriorFlatEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 4096
-        self.scene.env_spacing = 2.5
+        self.scene.env_spacing = 0.5
         self.episode_length_s = 40.0
         self.viewer.eye = (7.2, 2.3, 2.3)
         self.viewer.lookat = (0.55, 0.15, 0.55)

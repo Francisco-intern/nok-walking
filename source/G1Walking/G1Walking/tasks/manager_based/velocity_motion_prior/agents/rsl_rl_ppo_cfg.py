@@ -35,9 +35,8 @@ class G1VelocityFlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     wandb_project = "G1Walking"
     
     policy = RslRlPpoActorCriticCfg(
-        # 0.8 / entropy 0.005: guardrails after the 2026-07-03 run where the std grew
-        # 1.0 -> 1.74 (the root cause — net-negative per-step return — is fixed by the
-        # alive bonus, but there is no reason to start exploration violent).
+        # init_noise_std only applies to fresh runs — on --resume the std parameter is
+        # loaded from the checkpoint (it reached 1.43 by iter 6900 under entropy 0.005).
         init_noise_std=0.8,
         actor_obs_normalization=False,
         critic_obs_normalization=False,
@@ -49,7 +48,10 @@ class G1VelocityFlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.005,
+        # 0.002 (was 0.005): the checkpoint being fine-tuned carries std 1.43, and
+        # entropy_coef is the only knob that acts on a resumed std — lower pressure
+        # lets adaptive-KL PPO shrink it (jitter drives stand-marching and sway).
+        entropy_coef=0.002,
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=1.0e-3,
